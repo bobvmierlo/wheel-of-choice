@@ -277,3 +277,78 @@ def test_michelin_csv_price_and_awards():
     assert by["Wiesen"]["award"] == "1star" and by["Wiesen"]["price"] == 3
     assert by["Far Away"]["green"] is True
     assert "Broken" not in by
+
+
+# ── Picking which towns' blog feeds to read ──────────────────────────
+TAG_SITEMAP = b"""<?xml version="1.0"?><urlset>
+<url><loc>https://blog.example/tag/eindhoven/</loc></url>
+<url><loc>https://blog.example/tag/den-bosch/</loc></url>
+<url><loc>https://blog.example/tag/pizza/</loc></url>
+</urlset>"""
+
+
+def test_feeds_follow_the_towns_the_blogs_write_about(monkeypatch, offline):
+    """From a village the nearest places are all villages: the blogs' own
+    tag list steers us to the cities further out — under the name the
+    blogs use ('s-Hertogenbosch is tagged den-bosch)."""
+    fetched = []
+
+    def fake_get(url, accept="*/*", max_bytes=0, timeout=0):
+        fetched.append(url)
+        if url.endswith("sitemap.xml"):
+            return TAG_SITEMAP
+        if "eindhoven" in url:
+            return FEED
+        raise OSError("404")
+
+    monkeypatch.setattr(sg, "_http_get", fake_get)
+    monkeypatch.setattr(sg, "BLOG_SOURCES", [
+        {"name": "Blog", "town_feed": "https://blog.example/tag/{town}/feed/", "feeds": [],
+         "tag_sitemap": "https://blog.example/post_tag-sitemap.xml"},
+        {"name": "Other", "town_feed": "https://other.example/tag/{town}/feed/", "feeds": []},
+    ])
+    towns = [{"name": "Reusel", "km": 0}] + [{"name": f"Dorp {i}", "km": i} for i in range(1, 30)] + [
+        {"name": "Eindhoven", "km": 30}, {"name": "'s-Hertogenbosch", "km": 40}]
+    posts, status = sg.blog_posts(towns)
+    feeds = sorted(u for u in fetched if u.endswith("/feed/"))
+    assert feeds == [
+        "https://blog.example/tag/den-bosch/feed/", "https://blog.example/tag/eindhoven/feed/",
+        "https://other.example/tag/den-bosch/feed/", "https://other.example/tag/eindhoven/feed/",
+        "https://other.example/tag/reusel/feed/",  # the home town always comes along
+    ]
+    assert [p["title"] for p in posts] == ["Nieuwe pop-up in de tuin"]
+    assert status == {"Blog": True, "Other": True}
+
+
+def test_without_a_tag_list_the_nearest_towns_are_read():
+    towns = [{"name": f"Dorp {i}", "km": i} for i in range(20)]
+    assert len(sg.pick_towns(towns, set())) == sg.MAX_BLOG_FALLBACK_TOWNS
+
+
+def test_town_aliases():
+    assert sg.town_slugs("'s-Hertogenbosch") == ["s-hertogenbosch", "den-bosch"]
+    assert sg.town_slugs("Son en Breugel") == ["son-en-breugel"]
+
+
+def test_missing_feeds_are_remembered_for_a_day(monkeypatch):
+    import urllib.error
+    calls = []
+
+    def gone():
+        calls.append(1)
+        raise urllib.error.HTTPError("https://x", 404, "Not Found", {}, None)
+
+    for _ in range(2):
+        with pytest.raises(Exception):
+            sg.cached("k404", 60, gone)
+    assert len(calls) == 1
+    assert sg._cache["k404"][3] == sg.MISSING_TTL
+
+
+def test_towns_are_looked_up_fresh_for_saved_wheels(client, monkeypatch):
+    """A wheel saved before the better town lookup still gets it."""
+    s, wid = setup_wheel(client, postcode="5611AB")
+    monkeypatch.setattr(sg, "nearby_towns", lambda lat, lng, r: [{"name": "Eindhoven", "km": 0}])
+    center = {**CENTER, "towns": [{"name": "Somewhere", "km": 0}]}
+    assert [t["name"] for t in sg.towns_for(center, 25, "NL")] == ["Eindhoven"]
+    assert [t["name"] for t in sg.towns_for(center, 25, "BE")] == ["Somewhere"]

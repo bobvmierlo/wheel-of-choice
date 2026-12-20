@@ -26,6 +26,7 @@ import os
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -49,7 +50,8 @@ GM_MIN, GM_MAX, GM_DEFAULT = 12, 19, 14  # Gault&Millau score floor (/20)
 MAX_EXTRAS = 50
 MAX_HIDDEN = 500
 MAX_RESULTS = 60
-MAX_BLOG_TOWNS = 8  # nearest towns whose blog feeds we read
+MAX_BLOG_TOWNS = 14  # towns whose blog feeds we read (ones the blogs write about)
+MAX_BLOG_FALLBACK_TOWNS = 8  # …or the nearest ones, when we can't tell
 MAX_BLOG_ITEMS = 30
 BLOG_MAX_AGE_DAYS = 1095  # older posts are likely stale news
 
@@ -165,18 +167,39 @@ def geocode(postcode, country):
 
 
 def nearby_towns(lat, lng, radius_km):
-    """Dutch towns (woonplaatsen) around a point, nearest first — whose
-    blog tag feeds are worth reading. Only PDOK knows these."""
-    q = urllib.parse.urlencode({"lat": lat, "lon": lng, "type": "woonplaats", "rows": 25,
-                                "distance": int(radius_km * 1000), "fl": "woonplaatsnaam,afstand"})
-    data = json.loads(_http_get(f"{PDOK}/reverse?{q}", "application/json", 1_000_000))
+    """Dutch towns around a point, nearest first — the places whose blog
+    tag feeds are worth reading. Only PDOK knows these. Both the nearest
+    100 woonplaatsen *and* every gemeente in the radius: from a village
+    the nearest hundred places are all villages, and the cities the
+    blogs write about (Tilburg, Eindhoven, 's-Hertogenbosch) are
+    gemeenten a little further out."""
     towns, seen = [], set()
-    for doc in data.get("response", {}).get("docs", []):
-        name = doc.get("woonplaatsnaam", "")
-        if name and name not in seen:
-            seen.add(name)
-            towns.append({"name": name, "km": round(float(doc.get("afstand", 0)) / 1000, 1)})
+    for kind, field in (("woonplaats", "woonplaatsnaam"), ("gemeente", "gemeentenaam")):
+        q = urllib.parse.urlencode({"lat": lat, "lon": lng, "type": kind, "rows": 100,
+                                    "distance": int(radius_km * 1000), "fl": f"{field},afstand"})
+        data = json.loads(_http_get(f"{PDOK}/reverse?{q}", "application/json", 2_000_000))
+        for doc in data.get("response", {}).get("docs", []):
+            name = doc.get(field, "")
+            if name and slugify(name) not in seen:
+                seen.add(slugify(name))
+                towns.append({"name": name, "km": round(float(doc.get("afstand", 0)) / 1000, 1)})
+    towns.sort(key=lambda t: t["km"])
     return towns
+
+
+def towns_for(center, radius_km, country):
+    """The towns around a wheel's centre, looked up fresh (and cached) so
+    a wheel saved before a better lookup still gets it; what was stored
+    with the postcode is the fallback."""
+    stored = center.get("towns") or []
+    if country != "NL":
+        return stored
+    try:
+        return cached(("towns", round(center["lat"], 3), round(center["lng"], 3), radius_km),
+                      24 * 3600, lambda: nearby_towns(center["lat"], center["lng"], radius_km)) or stored
+    except Exception as err:  # noqa: BLE001
+        app.logger.info("nearby towns failed: %s", err)
+        return stored
 
 
 # ── In-memory caching ────────────────────────────────────────────────
@@ -184,7 +207,8 @@ _cache = {}
 CACHE_TTL = 6 * 3600
 
 
-FAIL_TTL = 30 * 60  # a failed fetch (say a town without a blog tag) isn't retried sooner
+FAIL_TTL = 30 * 60  # a failed fetch isn't retried sooner…
+MISSING_TTL = 24 * 3600  # …and a 404 (a town the blog has no tag for) not for a day
 
 
 class CachedFailure(Exception):
@@ -198,18 +222,19 @@ def cached(key, ttl, fetch):
     every look."""
     now = time.time()
     hit = _cache.get(key)
-    if hit and now - hit[0] < (ttl if hit[2] else FAIL_TTL):
+    if hit and now - hit[0] < (ttl if hit[2] else hit[3]):
         if hit[2]:
             return hit[1]
         raise CachedFailure(key)
     try:
         value = fetch()
-    except Exception:
+    except Exception as err:
         if hit and hit[2]:
             return hit[1]
-        _cache[key] = (now, None, False)
+        missing = isinstance(err, urllib.error.HTTPError) and err.code in (404, 410)
+        _cache[key] = (now, None, False, MISSING_TTL if missing else FAIL_TTL)
         raise
-    _cache[key] = (now, value, True)
+    _cache[key] = (now, value, True, 0)
     return value
 
 
@@ -370,8 +395,11 @@ def gm_near(lat, lng, radius_km, min_score):
 # Per-town tag feeds ({town} becomes a slug like "eindhoven" or
 # "son-en-breugel"), plus feeds that are about special dinners anywhere —
 # those only count when a post is tagged with a town near the wheel.
+# "tag_sitemap" (optional) lists every tag a blog has, so we only ask for
+# feeds of towns it has actually written about.
 BLOG_SOURCES = [
-    {"name": "Culy", "town_feed": "https://www.culy.nl/tag/{town}/feed/", "feeds": []},
+    {"name": "Culy", "town_feed": "https://www.culy.nl/tag/{town}/feed/", "feeds": [],
+     "tag_sitemap": "https://www.culy.nl/post_tag-sitemap.xml"},
     {"name": "Bart's Boekje", "town_feed": "https://www.bartsboekje.com/tag/{town}/feed/",
      "feeds": ["https://www.bartsboekje.com/tag/pop-up/feed/"]},
 ]
@@ -414,24 +442,79 @@ def is_food_post(item):
     return any(w in text for w in FOOD_WORDS)
 
 
+# The name a town goes by in blog tags, where it differs from the official one.
+TOWN_ALIASES = {
+    "s-hertogenbosch": ["den-bosch"],
+    "s-gravenhage": ["den-haag"],
+    "nuenen-gerwen-en-nederwetten": ["nuenen"],
+    "bergen-noord-holland": ["bergen"],
+}
+
+
+def town_slugs(name):
+    slug = slugify(name)
+    return [slug] + TOWN_ALIASES.get(slug, [])
+
+
+def blog_tags(src):
+    """Every tag slug a blog has (from its tag sitemap), or None when it
+    publishes no such list or the list can't be read."""
+    url = str(src.get("tag_sitemap") or "")
+    if not url.startswith("https://"):
+        return None
+    try:
+        return cached(("tags", url), 24 * 3600, lambda: set(re.findall(
+            r"<loc>[^<]*/tag/([^/<]+)/?</loc>", _http_get(url, "application/xml", 5_000_000).decode("utf-8", "replace"))))
+    except Exception as err:  # noqa: BLE001
+        app.logger.info("blog tag list %s failed: %s", url, err)
+        return None
+
+
+def pick_towns(towns, known):
+    """Which towns' feeds to read, nearest first: with a list of the tags
+    the blogs use, every town in the radius they've written about (that's
+    what reaches the city 30 km away from a village); without one, just
+    the nearest few. The home town always comes along."""
+    named = [t for t in towns if t.get("name")]
+    if known:
+        picked = [t for t in named if any(sl in known for sl in town_slugs(t["name"]))]
+        if named and named[0] not in picked:
+            picked.insert(0, named[0])
+        return picked[:MAX_BLOG_TOWNS]
+    return named[:MAX_BLOG_FALLBACK_TOWNS]
+
+
 def blog_posts(towns):
     """Recent food posts about the given towns (nearest first), newest
     first. Returns (posts, {source: ok?})."""
-    names = [t["name"] for t in towns[:MAX_BLOG_TOWNS] if t.get("name")]
-    if not names or not BLOG_SOURCES:
+    if not BLOG_SOURCES or not any(t.get("name") for t in towns):
         return [], {}
-    by_slug = {slugify(n): n for n in names}
+    tag_sets = {src["name"]: blog_tags(src) for src in BLOG_SOURCES}
+    known = set().union(*[t for t in tag_sets.values() if t])
+    picked = pick_towns(towns, known)
+    # every town in the radius counts for matching a post's tags — only
+    # the feeds we fetch are limited to the picked ones
+    by_slug = {}
+    for t in towns:
+        for sl in town_slugs(t.get("name") or ""):
+            by_slug.setdefault(sl, t["name"])
     jobs = []
     for src in BLOG_SOURCES:
         tmpl = str(src.get("town_feed") or "")
+        own = tag_sets[src["name"]]
         if tmpl.startswith("https://"):
-            jobs += [(src["name"], tmpl.replace("{town}", slug), by_slug[slug]) for slug in by_slug]
+            for t in picked:
+                slugs = town_slugs(t["name"])
+                if own is not None:  # this blog says which towns it has
+                    slugs = [sl for sl in slugs if sl in own]
+                if slugs:
+                    jobs.append((src["name"], tmpl.replace("{town}", slugs[-1] if len(slugs) > 1 else slugs[0]), t["name"]))
         jobs += [(src["name"], url, None) for url in src.get("feeds", []) if str(url).startswith("https://")]
 
     def one(url):
         return cached(("blog", url), CACHE_TTL, lambda: parse_feed(_http_get(url, "application/rss+xml", 3_000_000)))
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         futures = [(name, town, pool.submit(one, url)) for name, url, town in jobs]
     status, posts = {}, {}
     cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - BLOG_MAX_AGE_DAYS * 86400))
@@ -449,7 +532,7 @@ def blog_posts(towns):
             # that town's own feed) naming it in the title — a feed that
             # falls back to the whole blog can't sneak in other places
             where = next((by_slug[slugify(c)] for c in item["categories"] if slugify(c) in by_slug), None)
-            if where is None and town and slugify(town) in slugify(item["title"]):
+            if where is None and town and any(sl in slugify(item["title"]) for sl in town_slugs(town)):
                 where = town
             if where is None:
                 continue
@@ -626,20 +709,28 @@ def list_suggestions(wheel_id):
     if not c:
         return jsonify(answer)
     sources = answer["sources"]
-    try:
-        michelin = michelin_near(c["lat"], c["lng"], s["radius_km"], s["selected"])
-        sources["michelin"] = True
-    except Exception as err:  # noqa: BLE001
-        app.logger.info("michelin data unavailable: %s", err)
-        michelin, sources["michelin"] = [], False
-    gm, gm_status = gm_near(c["lat"], c["lng"], s["radius_km"], s["min_gm"]) if GM_HOSTS else ([], {})
-    sources["gault_millau"] = gm_status
-    results = merge(michelin, gm, s["max_price"])
-    answer["results"] = [{**r, "on_wheel": r["key"] in on_wheel} for r in results if r["key"] not in hidden]
-    if s["blogs"]:
-        posts, blog_status = blog_posts(c.get("towns") or [])
-        sources["blogs"] = blog_status
-        answer["blogs"] = [p for p in posts if "blog:" + p["url"] not in hidden]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        # the blogs are fetched while the guides are worked out
+        blogs = pool.submit(lambda: blog_posts(towns_for(c, s["radius_km"], s["country"]))) \
+            if s["blogs"] else None
+        try:
+            michelin = michelin_near(c["lat"], c["lng"], s["radius_km"], s["selected"])
+            sources["michelin"] = True
+        except Exception as err:  # noqa: BLE001
+            app.logger.info("michelin data unavailable: %s", err)
+            michelin, sources["michelin"] = [], False
+        gm, gm_status = gm_near(c["lat"], c["lng"], s["radius_km"], s["min_gm"]) if GM_HOSTS else ([], {})
+        sources["gault_millau"] = gm_status
+        results = merge(michelin, gm, s["max_price"])
+        answer["results"] = [{**r, "on_wheel": r["key"] in on_wheel} for r in results if r["key"] not in hidden]
+        if blogs:
+            try:
+                posts, blog_status = blogs.result()
+            except Exception as err:  # noqa: BLE001
+                app.logger.info("blog lookup failed: %s", err)
+                posts, blog_status = [], {}
+            sources["blogs"] = blog_status
+            answer["blogs"] = [p for p in posts if "blog:" + p["url"] not in hidden]
     return jsonify(answer)
 
 

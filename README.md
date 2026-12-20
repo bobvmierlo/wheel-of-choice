@@ -538,11 +538,17 @@ curated sources, because Google and Tripadvisor ratings are too noisy:
   (gaultmillau.be), which covers the Netherlands too. A restaurant that
   is in both guides shows up once, with both badges.
 - **Food blogs**: recent posts about eating out in towns near you, such as
-  new openings, pop-ups and dinners in unusual places. The towns come
+  new openings, pop-ups and dinners in unusual places. The posts come
   from the per-town RSS feeds of [Culy](https://www.culy.nl) and
   [Bart's Boekje](https://www.bartsboekje.com), plus Bart's Boekje's
-  pop-up feed. A post only counts when it is tagged with a town in your
-  radius. Pop-ups come and go, so check the date.
+  pop-up feed. Every town and municipality in your radius is considered,
+  and Culy's list of tags decides which of those the blogs have written
+  about. That way a village postcode still reaches the cities nearby,
+  and towns the blogs tag under another name (`'s-Hertogenbosch` →
+  `den-bosch`) are matched too. A post only counts when it is tagged with
+  a town in your radius. Pop-ups come and go, so check the date. Both
+  blogs mostly cover the Randstad and the larger cities in Brabant and
+  Gelderland; in rural areas expect fewer posts.
 - **📌 Exceptions**: places you always want suggested, whatever the guides
   say, such as a garden pop-up or a dinner at the zoo. Exceptions are
   shared with everyone on the wheel, and you can turn a blog post into
@@ -555,7 +561,7 @@ everyone on the wheel, and you can bring hidden ones back.
 
 Dutch postcodes are looked up with the Kadaster's free
 [PDOK Locatieserver](https://api.pdok.nl/bzk/locatieserver/search/v3_1/ui/),
-which also lists the nearby towns for the blog feeds. Postcodes in other
+which also lists the towns and municipalities nearby for the blog feeds. Postcodes in other
 countries go to OpenStreetMap's Nominatim, and blogs then only use the
 postcode's own town. Every outside host is fixed in the code, never taken
 from a user. Lookups are cached for six hours, and a source that is down
