@@ -38,6 +38,10 @@ full-size.
   - 🍽️ **Restaurants** — a fully custom list: no seeding, you add every
     spot yourself, and **no vetoes** — where the wheel lands is where
     you eat.
+    ✨ **Suggestions** set a postcode per wheel and show well-rated
+    places nearby from the MICHELIN Guide and Gault&Millau, food-blog
+    news, and your own exceptions — see
+    [Restaurant suggestions](#-restaurant-suggestions).
   - 🎯 **Anything else** — a blank wheel for whatever you can't decide
     on: films, board games, who does the dishes. Like a restaurant
     wheel, minus the location and the date polls.
@@ -516,6 +520,58 @@ each member does this on their own account.
   public-holiday calendars would otherwise paint whole weeks red. Only
   timed evening events (from the evening-start hour, 17:00 by default —
   see **🛠️ Admin → Date polls**) count.
+
+## ✨ Restaurant suggestions
+
+On a restaurant wheel, **✨ Suggestions** (next to *Manage the wheel*)
+lists good places near a postcode you set for that wheel. It only uses
+curated sources, because Google and Tripadvisor ratings are too noisy:
+
+- **MICHELIN Guide**: stars, Bib Gourmand and the 🌿 Green Star, plus
+  "selected" restaurants if you tick that. The data comes from the
+  community-maintained export at
+  [ngshiheng/michelin-my-maps](https://github.com/ngshiheng/michelin-my-maps).
+  The server downloads it at most once a week and keeps a trimmed copy in
+  `data/cache/michelin.json`.
+- **Gault&Millau**: restaurants that score at least your minimum out of
+  20. These come from the map data of the Benelux guide
+  (gaultmillau.be), which covers the Netherlands too. A restaurant that
+  is in both guides shows up once, with both badges.
+- **Food blogs**: recent posts about eating out in towns near you, such as
+  new openings, pop-ups and dinners in unusual places. The towns come
+  from the per-town RSS feeds of [Culy](https://www.culy.nl) and
+  [Bart's Boekje](https://www.bartsboekje.com), plus Bart's Boekje's
+  pop-up feed. A post only counts when it is tagged with a town in your
+  radius. Pop-ups come and go, so check the date.
+- **📌 Exceptions**: places you always want suggested, whatever the guides
+  say, such as a garden pop-up or a dinner at the zoo. Exceptions are
+  shared with everyone on the wheel, and you can turn a blog post into
+  one with a single tap.
+
+You can filter by budget (€ to €€€€), distance and minimum Gault&Millau
+score. ➕ puts a suggestion on the wheel with its address, a note on why
+it is good and links to the guide pages. ✕ hides a suggestion for
+everyone on the wheel, and you can bring hidden ones back.
+
+Dutch postcodes are looked up with the Kadaster's free
+[PDOK Locatieserver](https://api.pdok.nl/bzk/locatieserver/search/v3_1/ui/),
+which also lists the nearby towns for the blog feeds. Postcodes in other
+countries go to OpenStreetMap's Nominatim, and blogs then only use the
+postcode's own town. Every outside host is fixed in the code, never taken
+from a user. Lookups are cached for six hours, and a source that is down
+drops out while the rest still shows.
+
+Server admins can change the sources with environment variables:
+
+| Variable | Default | |
+|---|---|---|
+| `WHEEL_MICHELIN_CSV_URL` | the michelin-my-maps CSV | set it empty to switch MICHELIN off |
+| `WHEEL_GAULTMILLAU_HOSTS` | `https://www.gaultmillau.be` | comma-separated; empty switches it off |
+| `WHEEL_BLOG_SOURCES` | Culy + Bart's Boekje | JSON list of `{"name", "town_feed": "https://…/tag/{town}/feed/", "feeds": [...]}` |
+
+The Gault&Millau data and the blog feeds are read the way their own
+websites read them. If either site changes, that source drops out
+until the code is updated.
 
 ## 🔍 Restaurant location search (optional)
 

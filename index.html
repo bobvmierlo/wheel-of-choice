@@ -273,6 +273,7 @@
 
       <p class="match-count" id="match-count"></p>
       <button type="button" class="btn btn-ghost" id="manage-btn">⚙️ Manage the wheel</button>
+      <button type="button" class="btn btn-ghost" id="suggest-btn" hidden>✨ Suggestions</button>
     </aside>
 
     <!-- ── Wheel ────────────────────────────────────────────────────── -->
@@ -867,6 +868,105 @@
     <ul id="dest-list" class="dest-list"></ul>
     <p class="share-leave-row">
       <button type="button" class="btn btn-ghost btn-small" id="export-wheel-btn">⬇️ Download this wheel (JSON)</button>
+    </p>
+  </dialog>
+
+  <!-- ── Suggestions (restaurant wheels) ────────────────────────────
+       Well-rated places near the wheel's postcode — only from curated
+       sources (MICHELIN, Gault&Millau, a few food blogs), plus the
+       wheel's own exceptions. See wheelapp/suggestions.py. -->
+  <dialog id="suggest-modal" class="modal manage-modal">
+    <div class="manage-header">
+      <h2>✨ Suggestions</h2>
+      <button type="button" class="btn btn-ghost" id="close-suggest-btn">Close</button>
+    </div>
+    <p class="manage-hint">Well-rated places near you — straight from the MICHELIN Guide,
+      Gault&amp;Millau and a couple of food blogs. No review-site noise.</p>
+
+    <form id="suggest-form" class="add-form">
+      <div class="add-grid">
+        <input type="text" id="suggest-postcode" maxlength="12" placeholder="Postcode, e.g. 5611 AB"
+               autocomplete="postal-code">
+        <select id="suggest-country" aria-label="Country">
+          <option value="NL">Netherlands</option>
+          <option value="BE">Belgium</option>
+          <option value="LU">Luxembourg</option>
+          <option value="DE">Germany</option>
+          <option value="FR">France</option>
+        </select>
+        <select id="suggest-radius" aria-label="Distance">
+          <option value="5">Within 5 km</option>
+          <option value="10">Within 10 km</option>
+          <option value="15">Within 15 km</option>
+          <option value="25">Within 25 km</option>
+          <option value="40">Within 40 km</option>
+          <option value="60">Within 60 km</option>
+          <option value="100">Within 100 km</option>
+        </select>
+        <select id="suggest-price" aria-label="Budget">
+          <option value="1">€ — budget</option>
+          <option value="2">Up to €€</option>
+          <option value="3">Up to €€€</option>
+          <option value="4">Any price</option>
+        </select>
+        <select id="suggest-gm" aria-label="Gault&amp;Millau score">
+          <option value="12">Gault&amp;Millau 12+</option>
+          <option value="13">Gault&amp;Millau 13+</option>
+          <option value="14">Gault&amp;Millau 14+</option>
+          <option value="15">Gault&amp;Millau 15+</option>
+          <option value="16">Gault&amp;Millau 16+</option>
+          <option value="17">Gault&amp;Millau 17+</option>
+        </select>
+      </div>
+      <div class="add-checks">
+        <label><input type="checkbox" id="suggest-selected"> Also MICHELIN “selected” (no star or Bib)</label>
+        <label><input type="checkbox" id="suggest-blogs" checked> Food blogs (Culy, Bart’s Boekje)</label>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="suggest-submit">🔎 Find suggestions</button>
+      </div>
+      <p class="form-error" id="suggest-error" role="alert"></p>
+    </form>
+    <p class="manage-hint" id="suggest-status" role="status"></p>
+
+    <h3>📌 Exceptions</h3>
+    <p class="manage-hint">Places to always suggest, whatever the guides say — a garden pop-up,
+      a dinner at the zoo. Shared with everyone on this wheel.</p>
+    <ul class="suggest-list" id="suggest-extras"></ul>
+    <details class="bulk-add" id="extra-add">
+      <summary>➕ Add an exception</summary>
+      <form id="extra-form" class="add-form">
+        <div class="add-grid">
+          <input type="text" id="extra-name" maxlength="60" placeholder="Name" required>
+          <input type="text" id="extra-location" maxlength="200" placeholder="Where (address or town)">
+          <select id="extra-price" aria-label="Price">
+            <option value="">Price unknown</option>
+            <option value="1">€</option>
+            <option value="2">€€</option>
+            <option value="3">€€€</option>
+            <option value="4">€€€€</option>
+          </select>
+          <input type="url" id="extra-url" maxlength="300" placeholder="Website or Instagram link">
+        </div>
+        <input type="text" id="extra-note" maxlength="300" placeholder="Note — when it’s on, how to book…">
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">📌 Save exception</button>
+        </div>
+        <p class="form-error" id="extra-error" role="alert"></p>
+      </form>
+    </details>
+
+    <h3>🏅 From the guides</h3>
+    <ul class="suggest-list" id="suggest-results"></ul>
+
+    <div id="suggest-blogs-block">
+      <h3>📰 From the blogs</h3>
+      <p class="manage-hint">Recent food news about towns near you — new openings, pop-ups,
+        dinners in unusual places. Check the date: pop-ups come and go.</p>
+      <ul class="suggest-list" id="suggest-blog-list"></ul>
+    </div>
+    <p class="share-leave-row">
+      <button type="button" class="linklike" id="suggest-unhide-btn" hidden></button>
     </p>
   </dialog>
 
