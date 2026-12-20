@@ -15,7 +15,7 @@ import {
 import { prefersReducedMotion, prettyDate, fmtHour } from './utils.js';
 import { actionBtn } from './ui.js';
 import {
-  t, tn, initI18n, currentLanguage, availableLanguages, setLanguage,
+  t, tn, N_, initI18n, currentLanguage, availableLanguages, setLanguage,
 } from './i18n.js';
 import { initAdmin } from './admin.js';
 import { initAccount } from './account.js';
@@ -369,6 +369,7 @@ await initI18n();
 
   const manageModal = document.getElementById('manage-modal');
   const manageBtn = document.getElementById('manage-btn');
+  const suggestBtn = document.getElementById('suggest-btn');
   const closeManageBtn = document.getElementById('close-manage-btn');
   const destList = document.getElementById('dest-list');
   const syncCatalogBtn = document.getElementById('sync-catalog-btn');
@@ -541,6 +542,7 @@ await initI18n();
     document.querySelectorAll('#manage-modal .travel-only').forEach((el) => { el.hidden = !travel; });
     document.querySelectorAll('#manage-modal .food-only').forEach((el) => { el.hidden = !food; });
     document.querySelectorAll('#manage-modal .list-only').forEach((el) => { el.hidden = travel; });
+    suggestBtn.hidden = !food;
     addNameInput.placeholder = travel ? t('Destination name') : (food ? t('Restaurant name') : t('Entry name'));
     addFlagInput.placeholder = travel ? t('Emoji, e.g. 🏝️') : (food ? t('Emoji, e.g. 🍕') : t('Emoji, e.g. 🎬'));
   }
@@ -3271,6 +3273,348 @@ await initI18n();
       bulkStatus.textContent = `⚠️ ${err.message}`;
     } finally {
       bulkAddBtn.disabled = false;
+    }
+  });
+
+  // ── Suggestions (restaurant wheels) ───────────────────────────────
+  // Well-rated places near the wheel's postcode, from the MICHELIN Guide,
+  // Gault&Millau and food blogs, plus the wheel's own exceptions. The
+  // server does the fetching (see wheelapp/suggestions.py).
+  const suggestModal = document.getElementById('suggest-modal');
+  const suggestForm = document.getElementById('suggest-form');
+  const suggestPostcode = document.getElementById('suggest-postcode');
+  const suggestCountry = document.getElementById('suggest-country');
+  const suggestRadius = document.getElementById('suggest-radius');
+  const suggestPrice = document.getElementById('suggest-price');
+  const suggestGm = document.getElementById('suggest-gm');
+  const suggestSelected = document.getElementById('suggest-selected');
+  const suggestBlogs = document.getElementById('suggest-blogs');
+  const suggestSubmit = document.getElementById('suggest-submit');
+  const suggestError = document.getElementById('suggest-error');
+  const suggestStatus = document.getElementById('suggest-status');
+  const suggestExtras = document.getElementById('suggest-extras');
+  const suggestResults = document.getElementById('suggest-results');
+  const suggestBlogList = document.getElementById('suggest-blog-list');
+  const suggestBlogsBlock = document.getElementById('suggest-blogs-block');
+  const suggestUnhideBtn = document.getElementById('suggest-unhide-btn');
+  const extraAdd = document.getElementById('extra-add');
+  const extraForm = document.getElementById('extra-form');
+  const extraError = document.getElementById('extra-error');
+  let suggestData = null;
+
+  const AWARD_LABELS = {
+    '3star': N_('⭐⭐⭐ 3 MICHELIN stars'),
+    '2star': N_('⭐⭐ 2 MICHELIN stars'),
+    '1star': N_('⭐ 1 MICHELIN star'),
+    bib: N_('😋 Bib Gourmand'),
+    selected: N_('🍴 In the MICHELIN Guide'),
+  };
+
+  function euros(n) { return n ? '€'.repeat(n) : ''; }
+  function fmtScore(n) { return Number(n).toLocaleString(currentLanguage(), { maximumFractionDigits: 1 }); }
+
+  function node(tag, cls, text) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text) el.textContent = text;
+    return el;
+  }
+
+  function extLink(url, label) {
+    const a = node('a', 'suggest-link', label);
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    return a;
+  }
+
+  function fillSuggestForm(s) {
+    suggestPostcode.value = s.postcode || '';
+    suggestCountry.value = s.country || 'NL';
+    const radius = String(s.radius_km || 25);
+    if (![...suggestRadius.options].some((o) => o.value === radius)) suggestRadius.add(new Option(t('Within {n} km', { n: radius }), radius));
+    suggestRadius.value = radius;
+    suggestPrice.value = String(s.max_price || 4);
+    suggestGm.value = String(s.min_gm || 14);
+    suggestSelected.checked = !!s.selected;
+    suggestBlogs.checked = s.blogs !== false;
+    suggestUnhideBtn.hidden = !s.hidden_count;
+    suggestUnhideBtn.textContent = tn(s.hidden_count || 0, '↩️ Show 1 hidden suggestion again', '↩️ Show {n} hidden suggestions again');
+  }
+
+  // A suggestion becomes a normal entry: name, address, a note on why
+  // it's good, and links back to the guide pages.
+  async function addSuggestionToWheel(payload, btn) {
+    btn.disabled = true;
+    try {
+      const dest = await api('/destinations', { method: 'POST', body: JSON.stringify(payload) });
+      state.destinations = [...state.destinations, dest];
+      refresh();
+      btn.replaceWith(node('span', 'suggest-on', t('✓ On the wheel')));
+    } catch (err) {
+      console.error(err);
+      btn.disabled = false;
+      suggestStatus.textContent = `⚠️ ${err.message}`;
+    }
+  }
+
+  async function hideSuggestion(key, li) {
+    try {
+      const s = await api('/suggestions/hide', { method: 'POST', body: JSON.stringify({ key }) });
+      li.remove();
+      fillSuggestForm(s);
+    } catch (err) {
+      console.error(err);
+      suggestStatus.textContent = `⚠️ ${err.message}`;
+    }
+  }
+
+  function suggestItem({ name, badges = [], meta = [], note = '', links = [], onWheel, onAdd, onHide, hideTitle }) {
+    const li = node('li', 'suggest-item');
+    const main = node('div', 'suggest-main');
+    main.append(node('strong', 'suggest-name', name));
+    if (badges.length) {
+      const row = node('div', 'suggest-badges');
+      badges.forEach((b) => row.append(node('span', 'suggest-badge', b)));
+      main.append(row);
+    }
+    if (meta.filter(Boolean).length) main.append(node('div', 'suggest-meta', meta.filter(Boolean).join(' · ')));
+    if (note) main.append(node('div', 'suggest-note', note));
+    if (links.length) {
+      const row = node('div', 'suggest-links');
+      links.forEach(([url, label]) => { if (url) row.append(extLink(url, label)); });
+      main.append(row);
+    }
+    const side = node('div', 'suggest-actions');
+    if (onAdd) {
+      if (onWheel) side.append(node('span', 'suggest-on', t('✓ On the wheel')));
+      else {
+        const add = node('button', 'btn btn-primary btn-small', t('➕ Add'));
+        add.type = 'button';
+        add.title = t('Put it on the wheel');
+        add.addEventListener('click', () => onAdd(add));
+        side.append(add);
+      }
+    }
+    if (onHide) {
+      const hide = node('button', 'del-btn', '✕');
+      hide.type = 'button';
+      hide.title = hideTitle || t('Don’t suggest this again');
+      hide.setAttribute('aria-label', hide.title);
+      hide.addEventListener('click', () => onHide(li));
+      side.append(hide);
+    }
+    li.append(main, side);
+    return li;
+  }
+
+  function emptyLine(list, text) {
+    list.append(node('li', 'suggest-empty', text));
+  }
+
+  function renderExtras(extras) {
+    suggestExtras.innerHTML = '';
+    if (!extras.length) { emptyLine(suggestExtras, t('No exceptions yet.')); return; }
+    const onWheel = new Set(state.destinations.map((d) => d.name.trim().toLowerCase()));
+    for (const x of extras) {
+      suggestExtras.append(suggestItem({
+        name: x.name,
+        badges: [t('📌 Exception')],
+        meta: [x.location, euros(x.price)],
+        note: x.note,
+        links: [[x.url, t('🔗 Website')]],
+        onWheel: x.on_wheel ?? onWheel.has(x.name.trim().toLowerCase()),
+        onAdd: (btn) => addSuggestionToWheel({
+          name: x.name, flag: '📌', location: x.location, notes: x.note,
+          links: x.url ? [{ label: t('Website'), url: x.url }] : [], tags: ['exception'],
+        }, btn),
+        hideTitle: t('Remove this exception'),
+        onHide: async (li) => {
+          try {
+            const s = await api(`/suggestions/extras/${encodeURIComponent(x.id)}`, { method: 'DELETE' });
+            li.remove();
+            if (suggestData) suggestData.settings = s;
+            if (!s.extras.length) renderExtras([]);
+          } catch (err) {
+            console.error(err);
+            suggestStatus.textContent = `⚠️ ${err.message}`;
+          }
+        },
+      }));
+    }
+  }
+
+  function guideNote(r) {
+    const bits = [];
+    if (r.michelin) bits.push(`MICHELIN: ${t(AWARD_LABELS[r.michelin.award] || '')}${r.michelin.green ? ` · ${t('🌿 Green Star')}` : ''}`);
+    if (r.gault_millau && r.gault_millau.score) bits.push(`Gault&Millau: ${fmtScore(r.gault_millau.score)}/20`);
+    if (r.cuisine) bits.push(r.cuisine);
+    if (r.price) bits.push(euros(r.price));
+    return bits.join('\n');
+  }
+
+  function renderResults(results, hasCenter) {
+    suggestResults.innerHTML = '';
+    if (!hasCenter) { emptyLine(suggestResults, t('Set a postcode above to see the guides’ picks near you.')); return; }
+    if (!results.length) { emptyLine(suggestResults, t('Nothing in the guides within this distance and budget — try a wider radius.')); return; }
+    for (const r of results) {
+      const badges = [];
+      if (r.michelin) badges.push(t(AWARD_LABELS[r.michelin.award] || ''));
+      if (r.michelin && r.michelin.green) badges.push(t('🌿 Green Star'));
+      if (r.gault_millau && r.gault_millau.score) badges.push(t('🎩 Gault&Millau {score}/20', { score: fmtScore(r.gault_millau.score) }));
+      const links = [];
+      if (r.michelin) links.push([r.michelin.url, 'MICHELIN']);
+      if (r.gault_millau) links.push([r.gault_millau.url, 'Gault&Millau']);
+      links.push([r.website, t('🔗 Website')]);
+      const tags = [];
+      if (r.michelin) tags.push(r.michelin.award === 'bib' ? 'bib gourmand' : (r.michelin.award === 'selected' ? 'michelin' : 'michelin ⭐'));
+      if (r.gault_millau) tags.push('gault&millau');
+      suggestResults.append(suggestItem({
+        name: r.name,
+        badges,
+        meta: [r.town, t('{km} km', { km: fmtScore(r.km) }), euros(r.price), r.cuisine],
+        links,
+        onWheel: r.on_wheel,
+        onAdd: (btn) => addSuggestionToWheel({
+          name: r.name, flag: r.michelin && r.michelin.award !== 'selected' && r.michelin.award !== 'bib' ? '⭐' : '🍽️',
+          location: r.address || r.town || '',
+          notes: guideNote(r),
+          links: links.filter(([url]) => url).map(([url, label]) => ({ label: url === r.website ? t('Website') : label, url })),
+          tags,
+        }, btn),
+        onHide: (li) => hideSuggestion(r.key, li),
+      }));
+    }
+  }
+
+  function renderBlogs(posts, show, hasCenter) {
+    suggestBlogsBlock.hidden = !show;
+    suggestBlogList.innerHTML = '';
+    if (!show) return;
+    if (!hasCenter) { emptyLine(suggestBlogList, t('Set a postcode above to see food news from nearby towns.')); return; }
+    if (!posts.length) { emptyLine(suggestBlogList, t('No recent food posts about towns near you.')); return; }
+    for (const p of posts) {
+      suggestBlogList.append(suggestItem({
+        name: p.title,
+        badges: [`📰 ${p.source}`],
+        meta: [p.town, p.date ? new Date(`${p.date}T12:00`).toLocaleDateString(currentLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) : ''],
+        note: p.summary,
+        links: [[p.url, t('📖 Read the article')]],
+        onAdd: (btn) => {
+          // a post isn't a place yet — pre-fill an exception to finish by hand
+          extraAdd.open = true;
+          document.getElementById('extra-name').value = '';
+          document.getElementById('extra-location').value = p.town || '';
+          document.getElementById('extra-url').value = p.url;
+          document.getElementById('extra-note').value = p.title.slice(0, 300);
+          document.getElementById('extra-name').focus();
+          btn.blur();
+        },
+        onHide: (li) => hideSuggestion(`blog:${p.url}`, li),
+      }));
+    }
+    // the "add" button on a post means "make it an exception"
+    suggestBlogList.querySelectorAll('.suggest-actions .btn-primary').forEach((b) => {
+      b.textContent = t('📌 Exception');
+      b.title = t('Turn this into an exception you can put on the wheel');
+    });
+  }
+
+  function sourcesNote(sources) {
+    const down = [];
+    if (sources.michelin === false) down.push('MICHELIN');
+    if (sources.gault_millau && Object.values(sources.gault_millau).some((ok) => !ok)) down.push('Gault&Millau');
+    if (sources.blogs && Object.keys(sources.blogs).length && !Object.values(sources.blogs).some(Boolean)) down.push(t('the blogs'));
+    return down.length ? t('⚠️ Couldn’t reach {sources} just now — showing the rest.', { sources: down.join(', ') }) : '';
+  }
+
+  async function loadSuggestions() {
+    suggestStatus.textContent = t('Looking for good places nearby…');
+    suggestResults.innerHTML = '';
+    suggestBlogList.innerHTML = '';
+    try {
+      const data = await api('/suggestions');
+      suggestData = data;
+      fillSuggestForm(data.settings);
+      const c = data.settings.center;
+      renderExtras(data.extras);
+      renderResults(data.results, !!c);
+      renderBlogs(data.blogs, data.settings.blogs, !!c);
+      suggestStatus.textContent = c
+        ? [t('Around {place}', { place: c.label }), sourcesNote(data.sources)].filter(Boolean).join(' — ')
+        : '';
+    } catch (err) {
+      console.error(err);
+      suggestStatus.textContent = `⚠️ ${err.message}`;
+    }
+  }
+
+  suggestBtn.addEventListener('click', () => {
+    suggestError.textContent = '';
+    extraError.textContent = '';
+    suggestModal.showModal();
+    loadSuggestions();
+  });
+  document.getElementById('close-suggest-btn').addEventListener('click', () => suggestModal.close());
+
+  suggestForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    suggestError.textContent = '';
+    suggestSubmit.disabled = true;
+    try {
+      await api('/suggestions/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          postcode: suggestPostcode.value,
+          country: suggestCountry.value,
+          radius_km: Number(suggestRadius.value),
+          max_price: Number(suggestPrice.value),
+          min_gm: Number(suggestGm.value),
+          selected: suggestSelected.checked,
+          blogs: suggestBlogs.checked,
+        }),
+      });
+      await loadSuggestions();
+    } catch (err) {
+      console.error(err);
+      suggestError.textContent = `⚠️ ${err.message}`;
+    } finally {
+      suggestSubmit.disabled = false;
+    }
+  });
+
+  extraForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    extraError.textContent = '';
+    const price = document.getElementById('extra-price').value;
+    try {
+      const s = await api('/suggestions/extras', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('extra-name').value,
+          location: document.getElementById('extra-location').value,
+          price: price ? Number(price) : null,
+          url: document.getElementById('extra-url').value,
+          note: document.getElementById('extra-note').value,
+        }),
+      });
+      extraForm.reset();
+      extraAdd.open = false;
+      if (suggestData) suggestData.settings = s;
+      renderExtras(s.extras);
+    } catch (err) {
+      console.error(err);
+      extraError.textContent = `⚠️ ${err.message}`;
+    }
+  });
+
+  suggestUnhideBtn.addEventListener('click', async () => {
+    try {
+      await api('/suggestions/hidden', { method: 'DELETE' });
+      await loadSuggestions();
+    } catch (err) {
+      console.error(err);
+      suggestStatus.textContent = `⚠️ ${err.message}`;
     }
   });
 

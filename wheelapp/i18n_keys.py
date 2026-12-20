@@ -21,7 +21,7 @@ JS_FILES = ("app.js", "admin.js", "account.js", "constants.js", "utils.js", "ui.
 STR = r"""(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\$])*)`)"""
 JS_ONE = re.compile(r"(?<![\w.])(?:t|N_)\(\s*" + STR)
 JS_TN = re.compile(r"(?<![\w.])tn\([^,]+,\s*" + STR + r"\s*,\s*" + STR)
-RAISE_FILES = {"oidc.py", "calendars.py", "validation.py"}
+RAISE_FILES = {"oidc.py", "calendars.py", "validation.py", "suggestions.py"}
 
 
 def _unescape(s):

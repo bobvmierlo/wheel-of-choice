@@ -1013,3 +1013,39 @@ body {
   padding: 0.4rem 0.6rem;
 }
 .bulk-add textarea { resize: vertical; }
+
+/* ── Suggestions (restaurant wheels) ───────────────────────────────── */
+#suggest-btn { margin-top: 0.5rem; }
+.suggest-list { list-style: none; display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 1.1rem; }
+.suggest-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.9rem;
+}
+.suggest-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.suggest-name { overflow-wrap: anywhere; }
+.suggest-badges { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.suggest-badge {
+  font-size: 0.72rem;
+  background: rgba(255, 184, 77, 0.16);
+  border: 1px solid rgba(255, 184, 77, 0.35);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+}
+.suggest-meta, .suggest-note { color: var(--text-dim); font-size: 0.78rem; }
+.suggest-note { white-space: pre-line; }
+.suggest-links { display: flex; flex-wrap: wrap; gap: 0.7rem; font-size: 0.78rem; }
+.suggest-link { color: var(--accent-2); }
+.suggest-actions { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
+.suggest-actions .del-btn {
+  background: none; border: none; color: var(--accent); cursor: pointer;
+  font-size: 0.95rem; opacity: 0.7; padding: 0.2rem;
+}
+.suggest-actions .del-btn:hover { opacity: 1; }
+.suggest-on { color: var(--text-dim); font-size: 0.78rem; white-space: nowrap; }
+.suggest-empty { color: var(--text-dim); font-size: 0.85rem; font-style: italic; padding: 0.2rem 0; }
+#suggest-status { font-weight: 600; color: var(--text); }
